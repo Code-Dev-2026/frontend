@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Animated,
@@ -19,6 +19,7 @@ import {
   baseTokens,
 } from '@camino/ui';
 import type { StudentState } from '@camino/domain';
+import { QrScannerView } from '../../src/components/scanner/QrScannerView';
 import {
   ConnectivityBar,
   SyncChip,
@@ -29,6 +30,7 @@ import type {
   ActiveRouteStudent,
   ActiveRouteVisualState,
 } from '../../src/features/active-route/active-route-types';
+import { useQrBoardingScanner } from '../../src/features/qr-scan/useQrBoardingScanner';
 import { MonitoraAppBar } from './MonitoraAppBar';
 
 export type MonitoraActiveRouteScreenProps = {
@@ -288,27 +290,35 @@ export function MonitoraActiveRouteScreen({
     }
   }
 
-  function handleSimulateQrScan() {
-    if (!route || route.stops.length === 0) return;
-    const currentStop =
-      route.stops.find((s) => s.id === route.currentStopId) ?? route.stops[0];
-    if (!currentStop) return;
+  const currentStop = useMemo(() => {
+    if (!route || route.stops.length === 0) return null;
+    return (
+      route.stops.find((s) => s.id === route.currentStopId) ??
+      route.stops[0] ??
+      null
+    );
+  }, [route]);
 
-    const candidate = currentStop.students.find((s) => s.state === 'EN_CASA');
-    if (candidate) {
-      void onMarkAttendance(candidate.id, currentStop.id, 'A_BORDO_VEHICULO');
-      Alert.alert(
-        'QR Escaneado',
-        `Abordaje registrado para ${candidate.fullName}.`,
-      );
-    } else {
-      Alert.alert(
-        'QR Escaneado',
-        'Todos los estudiantes de esta parada ya fueron registrados.',
-      );
-    }
-    setQrModalVisible(false);
-  }
+  const qrCandidates = useMemo(
+    () =>
+      (currentStop?.students ?? []).map((st) => ({
+        id: st.id,
+        fullName: st.fullName,
+        alreadyBoarded: st.state !== 'EN_CASA',
+      })),
+    [currentStop],
+  );
+
+  const qrScanner = useQrBoardingScanner({
+    visible: qrModalVisible && route !== null && currentStop !== null,
+    stopId: currentStop?.id ?? '',
+    initialOnBoardCount: route?.onBoardCount ?? 0,
+    capacity: route?.capacity ?? 20,
+    candidates: qrCandidates,
+    onBoardStudent: async (studentId, stopId) => {
+      await onMarkAttendance(studentId, stopId, 'A_BORDO_VEHICULO');
+    },
+  });
 
   const routeMeta = route
     ? `${route.busCode} · ${route.onBoardCount}/${route.capacity} · ${route.stops.length} paradas`
@@ -411,56 +421,23 @@ export function MonitoraActiveRouteScreen({
         </View>
       ) : null}
 
-      {/* ── Modal escáner QR (FE-10 provisional) ── */}
+      {/* ── Modal escáner QR dinámico (FE-10) ── */}
       <Modal
         animationType="slide"
         onRequestClose={() => setQrModalVisible(false)}
-        transparent
         visible={qrModalVisible}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalDialog}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Escáner QR de carné</Text>
-              <Pressable
-                accessibilityLabel="Cerrar escáner"
-                onPress={() => setQrModalVisible(false)}
-                style={styles.modalCloseBtn}
-              >
-                <Icon color={NAVY} name="x" size={20} />
-              </Pressable>
-            </View>
-
-            <View style={styles.qrViewfinder}>
-              <View style={styles.qrCornerTL} />
-              <View style={styles.qrCornerTR} />
-              <View style={styles.qrCornerBL} />
-              <View style={styles.qrCornerBR} />
-              <Icon color={PRIMARY} name="search" size={40} />
-              <Text style={styles.qrInstruction}>
-                Apunta al código QR del carné del estudiante
-              </Text>
-            </View>
-
-            <Text style={styles.qrNote}>
-              Funciona sin señal: las lecturas se validan localmente y se
-              encolan para sincronización.
-            </Text>
-
-            <View style={styles.modalActions}>
-              <Button
-                label="Simular escaneo de estudiante"
-                onPress={handleSimulateQrScan}
-                variant="primary"
-              />
-              <Button
-                label="Cancelar"
-                onPress={() => setQrModalVisible(false)}
-                variant="soft"
-              />
-            </View>
-          </View>
-        </View>
+        <QrScannerView
+          busCode={route?.busCode ?? 'Bus'}
+          capacity={qrScanner.capacity}
+          feedback={qrScanner.feedback}
+          isFocusing={qrScanner.isFocusing}
+          onBoardCount={qrScanner.onBoardCount}
+          onClose={() => setQrModalVisible(false)}
+          onPressViewfinder={qrScanner.triggerFocusPulse}
+          stopName={currentStop?.name ?? 'Parada actual'}
+          visualState={qrScanner.visualState}
+        />
       </Modal>
 
       {/* ── Modal ficha de estudiante (FE-11) ── */}
@@ -785,70 +762,6 @@ const styles = StyleSheet.create({
     minHeight: baseTokens.sizes.touchMin,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  qrViewfinder: {
-    height: 180,
-    backgroundColor: '#f8fafc',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 16,
-    position: 'relative',
-    gap: 10,
-  },
-  qrCornerTL: {
-    position: 'absolute',
-    top: 12,
-    left: 12,
-    width: 20,
-    height: 20,
-    borderTopWidth: 3,
-    borderLeftWidth: 3,
-    borderColor: PRIMARY,
-  },
-  qrCornerTR: {
-    position: 'absolute',
-    top: 12,
-    right: 12,
-    width: 20,
-    height: 20,
-    borderTopWidth: 3,
-    borderRightWidth: 3,
-    borderColor: PRIMARY,
-  },
-  qrCornerBL: {
-    position: 'absolute',
-    bottom: 12,
-    left: 12,
-    width: 20,
-    height: 20,
-    borderBottomWidth: 3,
-    borderLeftWidth: 3,
-    borderColor: PRIMARY,
-  },
-  qrCornerBR: {
-    position: 'absolute',
-    bottom: 12,
-    right: 12,
-    width: 20,
-    height: 20,
-    borderBottomWidth: 3,
-    borderRightWidth: 3,
-    borderColor: PRIMARY,
-  },
-  qrInstruction: {
-    fontFamily: baseTokens.typography.caption.fontFamily,
-    fontSize: 13,
-    color: baseTokens.colors.textBody,
-    textAlign: 'center',
-  },
-  qrNote: {
-    fontFamily: baseTokens.typography.caption.fontFamily,
-    fontSize: 12,
-    lineHeight: 16,
-    color: baseTokens.colors.textMuted,
   },
   modalActions: { gap: 10 },
   detailBody: { gap: 6 },
